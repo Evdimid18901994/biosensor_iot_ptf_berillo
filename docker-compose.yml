@@ -1,0 +1,178 @@
+name: biosensor-iot
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1884:1883"
+    volumes:
+      - ./infra/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
+
+  redpanda:
+    image: redpandadata/redpanda:latest
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - "512M"
+      - --reserve-memory
+      - "0M"
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:9092
+    ports:
+      - "9093:9092"
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    depends_on:
+      - redpanda
+    ports:
+      - "8086:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: redpanda:9092
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: waterdb
+      POSTGRES_USER: app_user
+      POSTGRES_PASSWORD: app_pass
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app_user -d waterdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db-init:
+    build:
+      context: ./services/api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://app_user:app_pass@postgres:5432/waterdb?schema=public
+    command:
+      - sh
+      - -c
+      - npx prisma db execute --file prisma/prepare-biosensor.sql && npx prisma db push
+    
+  
+  sensor-simulator:
+    build:
+      context: ./services/sensor-simulator
+    depends_on:
+      - mosquitto
+
+  mqtt-bridge:
+    build:
+      context: ./services/mqtt-bridge
+    depends_on:
+      - mosquitto
+      - redpanda
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_TOPIC: biosensor/nodes/+/telemetry
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: biosensor.telemetry.raw
+
+  telemetry-consumer-1:
+    profiles: ["automatic-persistence"]
+    build:
+      context: ./services/telemetry-consumer
+    depends_on:
+      redpanda:
+        condition: service_started
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: biosensor.telemetry.raw
+      KAFKA_GROUP_ID: biosensor-telemetry-group
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: waterdb
+      POSTGRES_USER: app_user
+      POSTGRES_PASSWORD: app_pass
+
+  telemetry-consumer-2:
+    profiles: ["automatic-persistence"]
+    build:
+      context: ./services/telemetry-consumer
+    depends_on:
+      redpanda:
+        condition: service_started
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: biosensor.telemetry.raw
+      KAFKA_GROUP_ID: biosensor-telemetry-group
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: waterdb
+      POSTGRES_USER: app_user
+      POSTGRES_PASSWORD: app_pass
+
+  telemetry-consumer-3:
+    profiles: ["automatic-persistence"]
+    build:
+      context: ./services/telemetry-consumer
+    depends_on:
+      redpanda:
+        condition: service_started
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: biosensor.telemetry.raw
+      KAFKA_GROUP_ID: biosensor-telemetry-group
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: waterdb
+      POSTGRES_USER: app_user
+      POSTGRES_PASSWORD: app_pass
+  
+  api:
+    build:
+      context: ./services/api
+    depends_on:
+      redpanda:
+        condition: service_started
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://app_user:app_pass@postgres:5432/waterdb?schema=public
+      KAFKA_BROKER: redpanda:9092
+      FRONTEND_URL: http://localhost:3001
+      JWT_ACCESS_SECRET: 8f4e2a9b7c1d3f6e5a8b0c4d2e9f1a3b5c7d9e0f2a4b6c8d0e1f3a5b7c9d2e4f
+      JWT_REFRESH_SECRET: 3a1b5c7d9e2f4a6b8c0d1e3f5a7b9c2d4e6f8a0b1c3d5e7f9a2b4c6d8e0f1a3b
+    ports:
+      - "8001:8000"
+
+  frontend:
+    build:
+      context: ./next-frontend
+      args:
+        # Baked into the JS bundle at build time — must be the URL the browser can reach
+        NEXT_PUBLIC_API_URL: http://localhost:8001
+    depends_on:
+      - api
+    ports:
+      - "3001:3000"
+
+volumes:
+  postgres_data:

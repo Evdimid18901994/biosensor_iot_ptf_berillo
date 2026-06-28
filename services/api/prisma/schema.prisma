@@ -1,0 +1,115 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+//
+// ENUMS
+//
+
+enum Role {
+  ADMIN
+  RESEARCHER
+  CLIENT
+}
+
+//
+// USERS
+//
+
+model User {
+  id        String   @id @default(uuid())
+  login     String   @unique
+  email     String   @unique
+  password  String
+  avatarUrl String?  @map("avatar_url")
+  role      Role     @default(CLIENT)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+//
+// WATER BODIES (водоёмы)
+//
+
+model WaterBody {
+  id          String  @id @default(uuid())
+  name        String
+  description String?
+  location    String?
+  lat         Float?   // широта для карты
+  lng         Float?   // долгота для карты
+
+  devices     Device[]
+
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("water_bodies")
+}
+
+//
+// DEVICES (ключевая связка)
+//
+
+model Device {
+  id          String  @id              // device_id из MQTT
+  name        String?
+  description String?
+
+  waterBodyId String?    @map("water_body_id")
+  waterBody   WaterBody? @relation(fields: [waterBodyId], references: [id], onDelete: SetNull)
+
+  telemetry   BiosensorTelemetry[]
+
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([waterBodyId])
+  @@map("devices")
+}
+
+//
+// TELEMETRY (твоя уже существующая таблица)
+//
+
+model BiosensorTelemetry {
+  id           BigInt   @id @default(autoincrement())
+
+  deviceId     String   @map("device_id")
+  device       Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  topic        String
+  measuredAt DateTime @map("ts")
+
+  rctBaselineOhm    Float? @map("rct_baseline_ohm")
+  rctMeasuredOhm    Float? @map("rct_measured_ohm")
+  deltaRctPercent   Float? @map("delta_rct_percent")
+  concentrationCfuMl Float? @map("concentration_cfu_ml")
+  lodCfuMl           Float? @map("lod_cfu_ml")
+
+  // Preserved for a non-destructive transition from the former water sensors.
+  // New biosensor messages never write these columns.
+  legacyPh           Float? @map("ph")
+  legacyOrp          Float? @map("orp")
+  legacyTurbidity    Float? @map("turbidity")
+  legacySalinity     Float? @map("salinity")
+  legacyConductivity Float? @map("conductivity")
+
+  payload      Json
+
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([deviceId, measuredAt])
+  @@index([measuredAt])
+
+  @@map("biosensor_telemetry")
+}
